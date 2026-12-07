@@ -88,6 +88,7 @@ def create_app(
             url=settings.qdrant_url,
             collection=settings.qdrant_collection,
             vector_size=settings.embedding_dim,
+            api_key=settings.qdrant_api_key,
         )
     if docling_client is None:
         docling_client = DoclingClient(base_url=settings.docling_service_url)

@@ -7,6 +7,7 @@ from app.configuration.application_factory import create_app
 from app.configuration.database import DatabaseManager
 from app.configuration.settings import Settings
 from tests.resources.api import HEALTH_PATH
+from tests.resources.mocks import FakeQdrantStore
 
 
 @pytest.fixture
@@ -34,6 +35,8 @@ def _patch_infrastructure(mock_migrations=None):
     DatabaseManager патчится через __init__, а не заменой класса: сам класс —
     ключ context DI-контейнера в create_app, его подмена ломает сборку контейнера.
     """
+    # Без подмены vector_store lifespan дернул бы настоящий QdrantStore —
+    # ensure_collection() пошлёт сетевой запрос и тест упадёт без живого Qdrant
     conn = AsyncMock()  # await conn.execute(...) работает из коробки
     engine = MagicMock()
     engine.connect.return_value.__aenter__.return_value = conn
@@ -55,7 +58,7 @@ class TestCreateApp:
         mock_migrations = MagicMock()
         patches, _ = _patch_infrastructure(mock_migrations)
         with patches[0], patches[1]:
-            app = create_app(test_settings)
+            app = create_app(test_settings, vector_store=FakeQdrantStore())
 
             assert app.title == "Web LLM"
             assert app.state.settings == test_settings
@@ -67,7 +70,7 @@ class TestCreateApp:
         mock_migrations = MagicMock()
         patches, _ = _patch_infrastructure(mock_migrations)
         with patches[0], patches[1]:
-            app = create_app(test_settings)
+            app = create_app(test_settings, vector_store=FakeQdrantStore())
 
             with TestClient(app) as client:
                 assert client.get(HEALTH_PATH).status_code == 200
@@ -78,7 +81,7 @@ class TestCreateApp:
             MagicMock(side_effect=RuntimeError("Flyway migration failed"))
         )
         with patches[0], patches[1]:
-            app = create_app(test_settings)
+            app = create_app(test_settings, vector_store=FakeQdrantStore())
 
             with pytest.raises(RuntimeError, match="Flyway migration failed"), TestClient(app):
                 pass

@@ -108,6 +108,8 @@ services:
       EMBEDDING_URL: http://embeddings:8080
       # Внутри docker-сети Qdrant доступен по имени сервиса
       QDRANT_URL: http://qdrant:6333
+      # Тот же ключ, что включается в контейнере qdrant (см. сервис qdrant)
+      QDRANT_API_KEY: ${QDRANT_API_KEY:?задайте QDRANT_API_KEY в .env}
       # Внутренний микросервис конвертации документов (порт не публикуется)
       DOCLING_SERVICE_URL: http://docling-service:8082
       # Генеративная модель через туннель AItunnel (OpenAI-совместимый API).
@@ -125,12 +127,18 @@ services:
       docling-service:
         condition: service_healthy
 
-  # Qdrant: векторное хранилище для будущей RAG-системы
+  # Qdrant: векторное хранилище для будущей RAG-системы.
+  # Порты наружу не публикуем: без ключа доступа открытый порт = обход
+  # авторизации приложения (чтение/изменение/удаление документов напрямую).
+  # Доступ только из docker-сети (app ходит по http://qdrant:6333);
+  # для отладки с хоста — docker exec (curl внутри контейнера).
+  # /healthz в Qdrant освобождён от авторизации — healthcheck не трогаем.
   qdrant:
     image: qdrant/qdrant:latest
-    ports:
-      - "${QDRANT_HTTP_PORT:-6333}:6333"
-      - "${QDRANT_GRPC_PORT:-6334}:6334"
+    environment:
+      # Ключ доступа к REST/gRPC API. Обязателен: без него Qdrant
+      # принимает любые запросы от кого угодно внутри сети
+      QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:?задайте QDRANT_API_KEY в .env}
     volumes:
       - qdrant_data:/qdrant/storage
     healthcheck:

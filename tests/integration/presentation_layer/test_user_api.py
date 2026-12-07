@@ -2,6 +2,7 @@ from urllib.parse import parse_qs, urlparse
 
 from fastapi import status
 
+from app.application_layer.contracts.client_contracts.keycloak_protocol import KeycloakError
 from tests.resources.api import (
     ACCESS_TOKEN_COOKIE,
     CODE_KEY,
@@ -205,6 +206,28 @@ class TestLogout:
 
         assert client.post(LOGOUT_PATH).status_code == status.HTTP_204_NO_CONTENT
         assert client.post(LOGOUT_PATH).status_code == status.HTTP_204_NO_CONTENT
+
+    def test_logout_clears_session_when_keycloak_unavailable(self, client, keycloak_mock):
+        """Регрессия: Keycloak недоступен -> куки всё равно чистятся, ответ 204.
+
+        Иначе ошибка обращения к Keycloak прерывала обработчик до
+        delete_cookie: cookies оставались живы и выход не состоялся —
+        /me продолжал отдавать профиль залогиненного пользователя.
+        """
+
+        async def failing_logout(refresh_token: str) -> None:
+            raise KeycloakError("Keycloak недоступен")
+
+        _login(client, keycloak_mock)
+        assert client.cookies.get(ACCESS_TOKEN_COOKIE)
+        keycloak_mock.logout = failing_logout
+
+        response = client.post(LOGOUT_PATH)
+
+        assert response.status_code == status.HTTP_204_NO_CONTENT
+        assert not client.cookies.get(ACCESS_TOKEN_COOKIE)
+        assert not client.cookies.get(REFRESH_TOKEN_COOKIE)
+        assert client.get(ME_PATH).status_code == status.HTTP_401_UNAUTHORIZED
 
 
 class TestGetMe:

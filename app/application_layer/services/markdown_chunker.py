@@ -215,8 +215,13 @@ class MarkdownChunker:
         """
         step = max(1, self._max - self._overlap_tokens(self._max))
         windows = [tokens[i : i + self._max] for i in range(0, len(tokens), step)]
-        # Хвост короче overlap обычно почти полностью покрыт предпоследним окном
-        if len(windows) >= 2 and len(windows[-1]) <= step:
+        # Последнее окно выбрасываем ТОЛЬКО если оно целиком покрыто
+        # предыдущим: предыдущее окно накрывает ровно overlap токенов
+        # от его начала (max - step == overlap). Старое условие
+        # (len <= step) выбрасывало и покрытый лишь частично хвост —
+        # абзац 900 токенов при лимите 800 терял токены 800..900.
+        overlap = self._max - step
+        if len(windows) >= 2 and len(windows[-1]) <= overlap:
             windows.pop()
         return [[_Block(text="", tokens=w, is_heading=False)] for w in windows]
 

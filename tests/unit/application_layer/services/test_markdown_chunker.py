@@ -142,6 +142,38 @@ class TestHardSplit:
         assert len(chunks) >= 2
         assert all(tokenizer.count(c) <= 50 for c in chunks)
 
+    async def test_window_split_keeps_partially_covered_tail(self, tokenizer):
+        """Регрессия: хвост длиннее overlap, но короче step не должен теряться.
+
+        Сценарий ревью: 900 токенов при лимите 800 (здесь 70 при лимите 50).
+        Старое условие сброса окна (len <= step) выкидывало последние
+        25 токенов, хотя предыдущее окно покрывает из них только 5.
+        """
+        chunker = MarkdownChunker(min_tokens=20, max_tokens=50, overlap_ratio=0.1)
+        chunks = await chunker.split(paragraph(70, "w"), tokenizer)
+
+        last_words = " ".join(f"w{i}" for i in range(60, 70))
+        assert last_words in chunks[-1]
+
+    async def test_window_split_covers_every_word_in_order(self, tokenizer):
+        """Полное покрытие текста: каждое слово исходника встречается
+        в чанках, и порядок слов не нарушается (overlap-дубли допустимы)."""
+        chunker = MarkdownChunker(min_tokens=20, max_tokens=50, overlap_ratio=0.1)
+        total = 300
+        chunks = await chunker.split(paragraph(total, "w"), tokenizer)
+
+        # Склеиваем слова всех чанков подряд и ищем w0..w299 как подпоследовательность
+        stream = []
+        for chunk in chunks:
+            stream.extend(chunk.split())
+        pos = 0
+        for i in range(total):
+            word = f"w{i}"
+            while pos < len(stream) and stream[pos] != word:
+                pos += 1
+            assert pos < len(stream), f"слово {word} потерялось при нарезке"
+            pos += 1
+
 
 class TestOverlap:
     async def test_chunks_overlap_with_previous_tail(self, chunker, tokenizer):

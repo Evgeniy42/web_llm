@@ -5,6 +5,7 @@
 Коды ответов и тело ошибок решает контроллер.
 """
 
+import asyncio
 import logging
 import tempfile
 from pathlib import Path
@@ -34,6 +35,9 @@ class DoclingService:
             # Например, веса RapidOCR не залиты в DOCLING_ARTIFACTS_PATH —
             # отдаём доменной ошибкой, контроллер превратит её в HTTP 422.
             raise ConversionError(f"Конвертер не инициализирован: {e}") from e
+        # DocumentConverter не потокобезопасен при конкурентном вызове convert():
+        # сериализуем доступ, чтобы конвертации шли по очереди, но вне event loop
+        self._convert_lock = asyncio.Lock()
 
     async def convert(self, filename: str | None, content: bytes) -> dict:
         """Конвертирует файл в Markdown.
@@ -61,7 +65,11 @@ class DoclingService:
             tmp_path = Path(tmp.name)
 
         try:
-            result: ConversionResult = self._converter.convert(tmp_path)
+            # convert() — синхронный и тяжёлый (секунды-минуты на документ):
+            # уводим в пул потоков, иначе event loop занят и не отвечает
+            # на /health и другие запросы, пока идёт конвертация
+            async with self._convert_lock:
+                result: ConversionResult = await asyncio.to_thread(self._converter.convert, tmp_path)
         except Exception as e:
             # Неподдерживаемый формат / битый файл — детали остаются в логе,
             # наружу уходит только доменная ошибка.

@@ -41,10 +41,19 @@ class QdrantStore:
     версии.
     """
 
-    def __init__(self, url: str, collection: str, vector_size: int, timeout: float = 10.0) -> None:
+    def __init__(
+        self,
+        url: str,
+        collection: str,
+        vector_size: int,
+        api_key: str = "",
+        timeout: float = 10.0,
+    ) -> None:
         self._collection = collection
         self._vector_size = vector_size
-        self._client = AsyncQdrantClient(url=url, timeout=timeout)
+        # api_key=None (не пустая строка!) — клиент вообще не шлёт заголовок
+        # авторизации: пустая строка превратилась бы в пустой api-key
+        self._client = AsyncQdrantClient(url=url, api_key=api_key or None, timeout=timeout)
 
     async def ensure_collection(self) -> None:
         """Создаёт коллекцию, если её нет. Существующую коллекцию не трогает.

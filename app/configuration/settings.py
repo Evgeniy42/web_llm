@@ -45,6 +45,10 @@ class Settings(BaseSettings):
     embedding_dim: int = 1024
     # Qdrant (REST API). Для app в docker-compose переопределяется на http://qdrant:6333
     qdrant_url: str = "http://localhost:6333"
+    # Ключ доступа к API Qdrant. Пустой — без ключа (локальный Qdrant
+    # без авторизации); в docker-compose пробрасывается QDRANT_API_KEY,
+    # совпадающий с ключом контейнера qdrant
+    qdrant_api_key: str = ""
     # Имя коллекции чанков документов
     qdrant_collection: str = "rag_chunks"
     # Внутренний микросервис конвертации документов (docling-service).

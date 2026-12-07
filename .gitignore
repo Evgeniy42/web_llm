@@ -15,6 +15,7 @@ build/
 .vscode/
 *.swp
 *.swo
+.tmp
 
 # Environment
 .env
@@ -47,3 +48,5 @@ htmlcov/
 
 # emb_model
 rag/emb_models/Qwen3-Embedding-0.6B.i1-Q4_K_M.gguf
+rag/image2text_models/Qwen2-VL-2B-Instruct-Q4_K_M.gguf
+rag/image2text_models/mmproj-Qwen2-VL-2B-Instruct-Q8_0.gguf

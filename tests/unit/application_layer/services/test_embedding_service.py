@@ -5,6 +5,8 @@ embedding-клиент считает токены словами (тот же F
 что в тестах чанкера), хранилище записывает вызовы в память.
 """
 
+import asyncio
+
 import pytest
 
 from app.across_layers.entities.converted_document import ConvertedDocument
@@ -133,3 +135,81 @@ class TestIngestDocument:
         )
         with pytest.raises(DoclingError, match="не содержит"):
             await service.ingest_document("blank.txt", b"")
+
+
+class RaceyStore:
+    """Хранилище с состоянием и yield между операциями.
+
+    sleep(0) после каждой операции гарантирует, что без сериализации
+    операции двух параллельных загрузок перемешаются (обе прочитают
+    старое состояние до чьих-либо записей).
+    """
+
+    def __init__(self, old_count: int = 5) -> None:
+        self._chunks: dict[int, str] = {i: f"old{i}" for i in range(old_count)}
+
+    async def count_chunks(self, doc_id: str) -> int:
+        await asyncio.sleep(0)
+        return len(self._chunks)
+
+    async def upsert_chunks(self, chunks, vectors) -> list[str]:
+        await asyncio.sleep(0)
+        for c in chunks:
+            self._chunks[c.chunk_index] = c.content
+        return []
+
+    async def delete_chunks_from(self, doc_id: str, from_index: int) -> None:
+        await asyncio.sleep(0)
+        self._chunks = {i: t for i, t in self._chunks.items() if i < from_index}
+
+    async def close(self) -> None:
+        pass
+
+
+class AlternatingDoclingClient:
+    """Каждый вызов convert отдаёт следующий Markdown из списка —
+    две параллельные ingest_document получают разные версии документа."""
+
+    def __init__(self, markdowns: list[str]) -> None:
+        self._markdowns = markdowns
+        self._calls = 0
+
+    async def convert(self, filename: str, content: bytes) -> ConvertedDocument:
+        markdown = self._markdowns[min(self._calls, len(self._markdowns) - 1)]
+        self._calls += 1
+        return ConvertedDocument(filename=filename, format="txt", markdown=markdown)
+
+    async def close(self) -> None:
+        pass
+
+
+class TestConcurrentIngest:
+    async def test_concurrent_reupload_of_same_doc_yields_single_version(self, chunker):
+        """Регрессия гонки: две параллельные загрузки одного doc_id.
+
+        Без сериализации count -> upsert -> delete обе задачи читают
+        старое число чанков (5), и удаление «хвоста» одной версии
+        срезает чанки другой — в коллекции остаётся ни одна из версий
+        целиком (сценарий ревью: «успешная запись версии из трёх
+        чанков, остаются только два»). С локом документа итог — всегда
+        одна из версий целиком.
+        """
+        store = RaceyStore(old_count=5)
+        docling = AlternatingDoclingClient(
+            ["\n\n".join(make_sentence(f"A{p}") for p in range(3)),
+             "\n\n".join(make_sentence(f"B{p}") for p in range(4))]
+        )
+        service = EmbeddingService(chunker, docling, FakeEmbeddingClient(), store)
+
+        await asyncio.gather(
+            service.ingest_document("report.txt", b"v1"),
+            service.ingest_document("report.txt", b"v2"),
+        )
+
+        indexes = sorted(store._chunks)
+        contents = list(store._chunks.values())
+        # Итог — либо версия A целиком (3 чанка), либо версия B целиком (4 чанка)
+        is_full_a = indexes == [0, 1, 2] and all("словоA" in c for c in contents)
+        is_full_b = indexes == [0, 1, 2, 3] and all("словоB" in c for c in contents)
+        assert is_full_a or is_full_b, f"смешанное состояние коллекции: {indexes}"
+        assert all(not c.startswith("old") for c in contents)

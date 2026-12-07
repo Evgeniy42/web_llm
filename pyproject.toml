@@ -43,6 +43,11 @@ test = [
 requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
+# Автообнаружение падает: в корне несколько пакетов верхнего уровня
+# (app, rag, keycloak). Пакетируем только код приложения — app и его подпакеты.
+[tool.setuptools.packages.find]
+include = ["app*"]
+
 [tool.ruff]
 target-version = "py311"
 line-length = 120

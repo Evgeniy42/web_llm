@@ -1,6 +1,6 @@
 import base64
-import contextlib
 import hashlib
+import logging
 import secrets
 from urllib.parse import urlencode
 
@@ -8,6 +8,7 @@ from dishka.integrations.fastapi import DishkaRoute, FromDishka
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
 
+from app.application_layer.contracts.client_contracts.keycloak_protocol import KeycloakError
 from app.application_layer.services.user_service import (
     AuthResult,
     InvalidCredentialsError,
@@ -30,6 +31,8 @@ router = APIRouter(
     tags=["user"],
     route_class=DishkaRoute
 )
+
+logger = logging.getLogger(__name__)
 
 # Защита OAuth callback'а от CSRF и подмены кода: state и PKCE-verifier
 # хранятся в HttpOnly-cookie и сверяются с ответом Keycloak в callback'е
@@ -225,9 +228,16 @@ async def logout(
     """
     refresh_token = request.cookies.get(REFRESH_TOKEN_COOKIE)
     if refresh_token:
-        # Сессия в Keycloak уже завершена — для клиента результат тот же
-        with contextlib.suppress(InvalidTokenError):
+        try:
             await service.logout_user(refresh_token=refresh_token)
+        except InvalidTokenError:
+            # Сессия в Keycloak уже завершена — для клиента результат тот же
+            pass
+        except KeycloakError as e:
+            # Keycloak недоступен: локальную сессию завершаем в любом случае.
+            # Если пробросить ошибку наружу, cookies не очистились бы и выход
+            # не состоялся бы — пользователь остался бы залогинен (502 + живые куки)
+            logger.warning("Keycloak не отозвал токен при выходе, сессия завершена локально: %s", e)
 
     response = Response(status_code=status.HTTP_204_NO_CONTENT)
     response.delete_cookie(ACCESS_TOKEN_COOKIE, path="/")
