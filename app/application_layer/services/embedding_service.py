@@ -4,6 +4,7 @@ import uuid
 from pathlib import Path
 
 from app.across_layers.entities.chunk_entity import ChunkEntity
+from app.across_layers.entities.converted_document import ConvertedDocument
 from app.application_layer.contracts.client_contracts.docling_protocol import DoclingClientProtocol, DoclingError
 from app.application_layer.contracts.client_contracts.embedding_protocol import EmbeddingClientProtocol
 from app.application_layer.contracts.client_contracts.qdrant_protocol import QdrantProtocol
@@ -21,6 +22,11 @@ class EmbeddingService:
     модели), пакетная векторизация чанков одним вызовом /v1/embeddings
     и пакетная запись в Qdrant. Повторная загрузка того же doc_id
     перезаписывает чанки и удаляет «хвост» прежней версии.
+
+    План, п.5: конвейер разделён на convert_document (конвертация, вызывается
+    один раз) и ingest_markdown (чанкинг + запись, работает с готовым
+    Markdown) — чат подставляет файл в промпт мгновенно, а в векторную
+    БД документ пишет фоновая задача, не замедляя ответ LLM.
     """
 
     def __init__(
@@ -50,36 +56,52 @@ class EmbeddingService:
         """Возвращает L2-нормализованный вектор текста."""
         return await self._client.embed_one(text)
 
-    async def ingest_document(
-        self,
-        filename: str,
-        content: bytes,
-        doc_id: str | None = None,
-    ) -> tuple[str, int, str]:
-        """Загружает документ в векторное хранилище (конвертация + чанкинг + запись).
+    async def convert_document(self, filename: str, content: bytes) -> ConvertedDocument:
+        """Конвертирует файл в Markdown микросервисом docling-service.
 
-        Args:
-            filename: имя файла с расширением (определяет формат конвертации).
-            content: сырые байты файла.
-            doc_id: идентификатор документа; если не задан, берётся имя
-                файла без расширения. Повторная загрузка с тем же doc_id
-                заменяет документ: совпавшие chunk_index перезаписываются
-                upsert'ом, чанки старой версии за пределами нового числа
-                чанков удаляются.
-
-        Returns:
-            Тройка (doc_id, chunks_count, format): идентификатор документа,
-            число записанных чанков и определённый docling формат.
+        План, п.5: метод выделен из ingest_document, чтобы чат мог
+        сконвертировать файл ОДИН раз и параллельно (а) подставить Markdown
+        в системный промпт мгновенного ответа и (б) записать документ в
+        Qdrant фоновой задачей (ingest_markdown повторно в docling не ходит).
 
         Raises:
-            DoclingError: документ не содержит извлекаемого текста.
+            DoclingError: микросервис недоступен, файл не обработался
+                или документ не содержит извлекаемого текста.
         """
-        doc_id = doc_id or Path(filename).stem
         converted = await self._docling.convert(filename, content)
         if not converted.markdown.strip():
             raise DoclingError(f"Документ '{filename}' не содержит извлекаемого текста")
+        return converted
 
-        texts = await self._chunker.split(converted.markdown, self._client)
+    async def ingest_markdown(
+        self,
+        markdown: str,
+        filename: str,
+        doc_id: str | None = None,
+        allowed_roles: frozenset[str] = frozenset(),
+    ) -> tuple[str, int]:
+        """Нарезает готовый Markdown на чанки и записывает документ в Qdrant.
+
+        Конвейер без конвертации (план, п.5): чанкинг -> пакетная
+        векторизация одним вызовом /v1/embeddings -> upsert -> удаление
+        «хвоста» прежней версии. Повторная загрузка с тем же doc_id
+        заменяет документ (см. описание класса).
+
+        Args:
+            markdown: конвертированный текст документа (см. convert_document).
+            filename: исходное имя файла — становится источником (source)
+                чанков для цитирования в ответах.
+            doc_id: идентификатор документа; если не задан, берётся имя
+                файла без расширения.
+            allowed_roles: роли, которым доступен документ (RBAC, план п.3);
+                пустое множество — документ доступен любой роли.
+
+        Returns:
+            Пара (doc_id, chunks_count): идентификатор документа и число
+            записанных чанков.
+        """
+        doc_id = doc_id or Path(filename).stem
+        texts = await self._chunker.split(markdown, self._client)
         vectors = await self._client.embed(texts)
 
         # Под локом документа: чтение старого числа чанков, запись новых
@@ -87,7 +109,13 @@ class EmbeddingService:
         async with await self._doc_lock(doc_id):
             old_count = await self._store.count_chunks(doc_id)
             chunks = [
-                ChunkEntity(doc_id=doc_id, chunk_index=index, source=filename, content=text)
+                ChunkEntity(
+                    doc_id=doc_id,
+                    chunk_index=index,
+                    source=filename,
+                    content=text,
+                    allowed_roles=allowed_roles,
+                )
                 for index, text in enumerate(texts)
             ]
             await self._store.upsert_chunks(chunks, vectors)
@@ -100,7 +128,46 @@ class EmbeddingService:
                     old_count - len(chunks),
                     len(chunks),
                 )
-            return doc_id, len(chunks), converted.format
+            return doc_id, len(chunks)
+
+    async def ingest_document(
+        self,
+        filename: str,
+        content: bytes,
+        doc_id: str | None = None,
+        allowed_roles: frozenset[str] = frozenset(),
+    ) -> tuple[str, int, str]:
+        """Загружает документ в векторное хранилище (конвертация + чанкинг + запись).
+
+        Композиция convert_document + ingest_markdown — контракт эндпоинта
+        POST /api/v1/rag/embed (admin) с этапа 3-4 не меняется.
+
+        Args:
+            filename: имя файла с расширением (определяет формат конвертации).
+            content: сырые байты файла.
+            doc_id: идентификатор документа; если не задан, берётся имя
+                файла без расширения. Повторная загрузка с тем же doc_id
+                заменяет документ: совпавшие chunk_index перезаписываются
+                upsert'ом, чанки старой версии за пределами нового числа
+                чанков удаляются.
+            allowed_roles: роли, которым доступен документ (RBAC, план п.3);
+                пустое множество — документ доступен любой роли.
+
+        Returns:
+            Тройка (doc_id, chunks_count, format): идентификатор документа,
+            число записанных чанков и определённый docling формат.
+
+        Raises:
+            DoclingError: документ не содержит извлекаемого текста.
+        """
+        converted = await self.convert_document(filename, content)
+        doc_id, chunks_count = await self.ingest_markdown(
+            converted.markdown,
+            filename,
+            doc_id=doc_id,
+            allowed_roles=allowed_roles,
+        )
+        return doc_id, chunks_count, converted.format
 
     async def embed_and_store(
         self,
@@ -108,6 +175,7 @@ class EmbeddingService:
         doc_id: str | None = None,
         chunk_index: int = 0,
         source: str = "manual",
+        allowed_roles: frozenset[str] = frozenset(),
     ) -> str:
         """Векторизует текст и записывает его в Qdrant как один чанк.
 
@@ -124,6 +192,7 @@ class EmbeddingService:
             chunk_index=chunk_index,
             source=source,
             content=text,
+            allowed_roles=allowed_roles,
         )
         vector = await self._client.embed_one(text)
         point_ids = await self._store.upsert_chunks([chunk], [vector])

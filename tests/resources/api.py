@@ -42,6 +42,11 @@ ME_PATH = "/api/v1/user/me"
 LOGOUT_PATH = "/api/v1/user/logout"
 SUBSCRIPTION_PATH = "/api/v1/user/subscription"
 SEND_MESSAGE_PATH = "/api/v1/chat/send"
+# Скачивание файла из истории чата (план, п.5): исходные байты по file_id (= doc_id)
+CHAT_FILES_PATH_TEMPLATE = "/api/v1/chat/files/{file_id}"
+# История диалогов (план, п.1): список чатов, создание чата, сообщения чата
+CHATS_PATH = "/api/v1/chat/chats"
+CHAT_MESSAGES_PATH_TEMPLATE = "/api/v1/chat/chats/{chat_id}/messages"
 
 # Страница фронтенда, куда callback входа возвращает браузер:
 # при успехе без параметров (сессия в cookie), при ошибке — с error во fragment

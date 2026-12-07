@@ -82,6 +82,7 @@ def create_app(
             base_url=settings.embedding_url,
             model=settings.embedding_model,
             expected_dim=settings.embedding_dim,
+            timeout=settings.embedding_timeout,
         )
     if vector_store is None:
         vector_store = QdrantStore(
@@ -91,7 +92,10 @@ def create_app(
             api_key=settings.qdrant_api_key,
         )
     if docling_client is None:
-        docling_client = DoclingClient(base_url=settings.docling_service_url)
+        docling_client = DoclingClient(
+            base_url=settings.docling_service_url,
+            timeout=settings.docling_service_timeout,
+        )
     if llm_client is None:
         llm_client = AItunnelLLM(
             api_key=settings.llm_api_key,

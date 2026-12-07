@@ -1,13 +1,15 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass(frozen=True)
 class ChunkEntity:
     """Фрагмент документа, готовый к записи в векторное хранилище.
 
-    Контракт метаданных чанка (payload в Qdrant): эти поля решены на этапе 2
-    осознанно — менять их дорого (миграция коллекции), поэтому здесь только
-    то, что нужно пайплайну RAG с самого начала.
+    Контракт метаданных чанка (payload в Qdrant). План, п.3: добавлено
+    поле allowed_roles — RBAC-доступ к документу. Пустое множество =
+    документ доступен любой роли. Точки, записанные до п.3, не имеют
+    поля в payload — хранилище читает его как пустое (публичный доступ),
+    поэтому миграция коллекции не требуется.
     """
 
     doc_id: str
@@ -18,3 +20,10 @@ class ChunkEntity:
     # Источник: имя файла/заголовок, откуда взят чанк (для цитирования в ответе)
     source: str
     content: str
+    # Роли, которым доступен документ; пусто — доступен любой роли.
+    allowed_roles: frozenset[str] = field(default_factory=frozenset)
+
+    def is_accessible(self, roles: frozenset[str]) -> bool:
+        """Проверяет RBAC-доступ: публичный документ открыт всем,
+        остальные — только пересечению ролей."""
+        return not self.allowed_roles or bool(self.allowed_roles & roles)

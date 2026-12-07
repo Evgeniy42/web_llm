@@ -1,4 +1,5 @@
 import asyncio
+import shutil
 import subprocess
 import sys
 
@@ -12,7 +13,12 @@ from app.configuration.application_factory import create_app
 from app.configuration.settings import Settings
 from app.data_access_layer.repositories.mock_llm import MockLLM
 from tests.config import IntegrationTestSettings
-from tests.resources.mocks import FakeEmbeddingClient, FakeQdrantStore, MockKeycloakClient
+from tests.resources.mocks import (
+    FakeDoclingClient,
+    FakeEmbeddingClient,
+    FakeQdrantStore,
+    MockKeycloakClient,
+)
 
 # На Windows psycopg async требует SelectorEventLoop вместо ProactorEventLoop
 if sys.platform == "win32":
@@ -23,10 +29,13 @@ def run_flyway(settings: IntegrationTestSettings) -> subprocess.CompletedProcess
     """Запускает flyway migrate; параметры подключения берутся из TEST_DATABASE_URL."""
     url = make_url(settings.database_url.get_secret_value())
     jdbc_url = f"jdbc:postgresql://{url.host}:{url.port}/{url.database}"
+    # Windows: исполняемый файл называется flyway.cmd (как в run_migrations приложения)
+    flyway_cmd = shutil.which("flyway.cmd") or shutil.which("flyway")
+    assert flyway_cmd is not None, "Flyway CLI не найден в PATH"
 
     return subprocess.run(
         [
-            "flyway",
+            flyway_cmd,
             "migrate",
             f"-url={jdbc_url}",
             f"-user={url.username}",
@@ -84,12 +93,15 @@ def app(test_settings, keycloak_mock):
     # Этап 7: чат идёт по полному пайплайну «поиск -> промпт -> LLM»,
     # поэтому вместе с LLM мокаются эмбеддинг-клиент и Qdrant —
     # без живого стека (llama-server, qdrant) в интеграционных тестах.
+    # План, п.5: docling-service (конвертация файлов) подменяется фейком —
+    # реальный микросервис с ML-зависимостями в тестах не участвует.
     application = create_app(
         settings,
         keycloak_client=keycloak_mock,
         llm_client=MockLLM(),
         embedding_client=FakeEmbeddingClient(),
         vector_store=FakeQdrantStore(),
+        docling_client=FakeDoclingClient(),
     )
     yield application
 

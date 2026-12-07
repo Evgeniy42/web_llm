@@ -5,10 +5,12 @@ import hashlib
 from urllib.parse import urlencode
 from uuid import uuid4
 
+from app.across_layers.entities.converted_document import ConvertedDocument
 from app.across_layers.entities.token_info import TokenInfo
 from app.across_layers.entities.token_payload import TokenPayload
 from app.across_layers.entities.user_entity import UserEntity
 from app.across_layers.roles import ROLE_USER
+from app.application_layer.contracts.client_contracts.docling_protocol import DoclingClientProtocol
 from app.application_layer.contracts.client_contracts.embedding_protocol import EmbeddingClientProtocol
 from app.application_layer.contracts.client_contracts.keycloak_protocol import (
     KeycloakClientProtocol,
@@ -105,8 +107,29 @@ class FakeQdrantStore(QdrantProtocol):
     async def delete_chunks_from(self, doc_id: str, from_index: int) -> None:
         pass
 
-    async def search(self, query_vector, top_k, doc_id=None):
+    async def search(self, query_vector, top_k, doc_ids=None):
         return []
+
+    async def close(self) -> None:
+        pass
+
+
+class FakeDoclingClient(DoclingClientProtocol):
+    """Заглушка docling-service: конвертация без сети, формат фиксирован.
+
+    Интеграционные тесты API проверяют HTTP-слой и БД; внутренний
+    микросервис конвертации (docling, тяжёлые ML-зависимости) подменяется
+    контрактно-совместимой заглушкой: любой файл «конвертируется» в
+    заданный Markdown.
+    """
+
+    def __init__(self, markdown: str = "Конвертированное содержимое файла.") -> None:
+        self._markdown = markdown
+        self.requests: list[tuple[str, bytes]] = []
+
+    async def convert(self, filename: str, content: bytes) -> ConvertedDocument:
+        self.requests.append((filename, content))
+        return ConvertedDocument(filename=filename, format="markdown", markdown=self._markdown)
 
     async def close(self) -> None:
         pass

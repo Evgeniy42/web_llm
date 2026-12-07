@@ -10,3 +10,11 @@ ROLE_USER = "user"
 ROLE_VIP_USER = "vip_user"
 # Администратор: полный доступ ко всем операциям
 ROLE_ADMIN = "admin"
+# Бухгалтер: доступ к документам, разрешённым роли accountant (план, п.3)
+ROLE_ACCOUNTANT = "accountant"
+# Юрист: доступ к документам, разрешённым роли lawyer (план, п.3)
+ROLE_LAWYER = "lawyer"
+
+# Все известные backend'у роли: валидация поля allowed_roles при загрузке
+# документов (опечатка в роли = документ никому не доступен).
+ALL_ROLES = frozenset({ROLE_USER, ROLE_VIP_USER, ROLE_ADMIN, ROLE_ACCOUNTANT, ROLE_LAWYER})

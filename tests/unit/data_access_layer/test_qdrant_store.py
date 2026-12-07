@@ -70,20 +70,35 @@ class TestSearch:
         assert call["query"] == [0.1] * 1024
         assert call["with_payload"] is True
 
-    async def test_no_doc_id_means_no_filter(self, store_factory):
+    async def test_no_doc_ids_means_no_filter(self, store_factory):
         store, fake = store_factory(points=[])
         await store.search([0.0] * 4, top_k=5)
 
         assert fake.calls[0]["query_filter"] is None
 
-    async def test_doc_id_builds_filter(self, store_factory):
+    async def test_empty_doc_ids_means_no_filter(self, store_factory):
         store, fake = store_factory(points=[])
-        await store.search([0.0] * 4, top_k=5, doc_id="report")
+        await store.search([0.0] * 4, top_k=5, doc_ids=[])
+
+        assert fake.calls[0]["query_filter"] is None
+
+    async def test_single_doc_id_builds_match_value_filter(self, store_factory):
+        store, fake = store_factory(points=[])
+        await store.search([0.0] * 4, top_k=5, doc_ids=["report"])
 
         query_filter = fake.calls[0]["query_filter"]
         condition = query_filter.must[0]
         assert condition.key == "doc_id"
         assert condition.match.value == "report"
+
+    async def test_multiple_doc_ids_build_match_any_filter(self, store_factory):
+        store, fake = store_factory(points=[])
+        await store.search([0.0] * 4, top_k=5, doc_ids=["report", "notes"])
+
+        query_filter = fake.calls[0]["query_filter"]
+        condition = query_filter.must[0]
+        assert condition.key == "doc_id"
+        assert sorted(condition.match.any) == ["notes", "report"]
 
     async def test_empty_response_gives_empty_list(self, store_factory):
         store, _ = store_factory(points=[])
@@ -101,3 +116,68 @@ class TestSearch:
         with pytest.raises(ValueError, match="top_k"):
             await store.search([0.0] * 4, top_k=0)
         assert fake.calls == []
+
+
+class TestRbacPayload:
+    """RBAC (план, п.3): allowed_roles в payload точек и обратный маппинг."""
+
+    async def test_search_maps_allowed_roles(self, store_factory):
+        point = make_point("doc-a", 0, 0.95)
+        point.payload["allowed_roles"] = ["accountant", "lawyer"]
+        store, _ = store_factory(points=[point])
+
+        result = await store.search([0.1] * 1024, top_k=1)
+
+        assert result[0].chunk.allowed_roles == frozenset({"accountant", "lawyer"})
+
+    async def test_point_without_roles_field_is_public(self, store_factory):
+        # Точки, записанные до п.3 плана, поля не имеют: доступ любой роли
+        store, _ = store_factory(points=[make_point("doc-a", 0, 0.95)])
+
+        result = await store.search([0.1] * 1024, top_k=1)
+
+        assert result[0].chunk.allowed_roles == frozenset()
+
+    async def test_upsert_writes_allowed_roles_payload(self, store_factory):
+        from app.across_layers.entities.chunk_entity import ChunkEntity
+
+        store, fake = store_factory(points=[])
+
+        class FakeUpsertClient(FakeQdrantClient):
+            async def upsert(self, **kwargs):
+                self.calls.append(kwargs)
+
+        store._client = FakeUpsertClient()
+        await store.upsert_chunks(
+            [
+                ChunkEntity(
+                    doc_id="doc",
+                    chunk_index=0,
+                    source="doc.md",
+                    content="текст",
+                    allowed_roles=frozenset({"lawyer", "accountant"}),
+                )
+            ],
+            [[0.5] * 4],
+        )
+
+        point = store._client.calls[0]["points"][0]
+        assert point.payload["allowed_roles"] == ["accountant", "lawyer"]  # детерминированный порядок
+
+    async def test_upsert_public_document_writes_empty_roles(self, store_factory):
+        from app.across_layers.entities.chunk_entity import ChunkEntity
+
+        store, fake = store_factory(points=[])
+
+        class FakeUpsertClient(FakeQdrantClient):
+            async def upsert(self, **kwargs):
+                self.calls.append(kwargs)
+
+        store._client = FakeUpsertClient()
+        await store.upsert_chunks(
+            [ChunkEntity(doc_id="doc", chunk_index=0, source="doc.md", content="текст")],
+            [[0.5] * 4],
+        )
+
+        point = store._client.calls[0]["points"][0]
+        assert point.payload["allowed_roles"] == []

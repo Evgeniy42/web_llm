@@ -43,6 +43,10 @@ class Settings(BaseSettings):
     # Размерность вектора Qwen3-Embedding-0.6B: используется при создании
     # коллекции в Qdrant (этап 2) и для самопроверки ответа сервиса
     embedding_dim: int = 1024
+    # Таймаут HTTP-клиента эмбеддингов: пакетная обработка всех чанков
+    # документа (первый запрос после старта llama-server — с прогревом)
+    # может занять больше минуты. Поднимается через EMBEDDING_TIMEOUT.
+    embedding_timeout: float = Field(default=60.0, ge=10.0, le=3600.0)
     # Qdrant (REST API). Для app в docker-compose переопределяется на http://qdrant:6333
     qdrant_url: str = "http://localhost:6333"
     # Ключ доступа к API Qdrant. Пустой — без ключа (локальный Qdrant
@@ -55,6 +59,10 @@ class Settings(BaseSettings):
     # Порт не публикуется наружу; в docker-compose переопределяется на
     # http://docling-service:8082
     docling_service_url: str = "http://localhost:8082"
+    # Таймаут ожидания конвертации: обработка большого скана на CPU
+    # (десятки страниц, OCR) занимает минуты — HTTP-клиент ждёт столько же.
+    # Поднимается через DOCLING_SERVICE_TIMEOUT, если документы ещё крупнее.
+    docling_service_timeout: float = Field(default=300.0, ge=10.0, le=3600.0)
     # Чанкинг Markdown (этап 4). Токены считает настоящий токенайзер модели
     # (/tokenize llama-server), поэтому min/max — в токенах модели.
     # min_tokens — цель (короткий раздел не растягивается чужим текстом),
@@ -72,6 +80,13 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_base_url: str = "https://api.aitunnel.ru/v1/"
     llm_model: str = "~z-ai/glm-latest"
+    # История диалога (план, п.1): сколько последних сообщений чата попадает
+    # в контекст LLM полностью; более ранние — в сжатом виде
+    chat_history_recent_messages: int = Field(default=10, ge=1, le=100)
+    # Файлы в сообщении чата (план, п.5): ограничения пачки — защита от
+    # случайной загрузки гигантских объёмов (байты лежат в PostgreSQL BYTEA)
+    chat_max_files_per_message: int = Field(default=10, ge=1, le=50)
+    chat_max_file_size_bytes: int = Field(default=20 * 1024 * 1024, ge=1)
 
     @model_validator(mode="after")
     def _check_chunk_bounds(self) -> "Settings":

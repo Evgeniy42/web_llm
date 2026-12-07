@@ -18,6 +18,8 @@ async def convert(file: UploadFile) -> dict:
         raise HTTPException(status_code=400, detail="Пустой файл")
 
     try:
-        return await get_conversion_service().convert(file.filename, content)
+        data = await get_conversion_service().convert(file.filename, content)
+        logger.info("MD контент файла: %s", data['markdown'])
+        return data
     except ConversionError as e:
         raise HTTPException(status_code=422, detail=f"Не удалось обработать файл: {e}") from e
