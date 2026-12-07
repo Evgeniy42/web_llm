@@ -16,6 +16,8 @@ from app.application_layer.services.user_service import UserService
 from app.configuration.database import DatabaseManager
 from app.configuration.settings import Settings
 from app.data_access_layer.clients.llm_client import AItunnelLLM
+from app.data_access_layer.repositories.chat_repository import ChatRepository
+from app.data_access_layer.repositories.file_repository import FileRepository
 from app.data_access_layer.repositories.user_repository import UserRepository
 
 
@@ -72,6 +74,14 @@ class AppProvider(Provider):
         return UserRepository(session)
 
     @provide
+    def chat_repository(self, session: AsyncSession) -> ChatRepository:
+        return ChatRepository(session)
+
+    @provide
+    def file_repository(self, session: AsyncSession) -> FileRepository:
+        return FileRepository(session)
+
+    @provide
     def user_service(
         self,
         repository: UserRepository,
@@ -94,5 +104,20 @@ class AppProvider(Provider):
         )
 
     @provide
-    def chat_service(self, llm: LLMProtocol, retrieval: RetrievalService) -> ChatService:
-        return ChatService(llm=llm, retrieval=retrieval)
+    def chat_service(
+        self,
+        llm: LLMProtocol,
+        retrieval: RetrievalService,
+        chat_repository: ChatRepository,
+        embedding: EmbeddingService,
+        file_repository: FileRepository,
+        settings: Settings,
+    ) -> ChatService:
+        return ChatService(
+            llm=llm,
+            retrieval=retrieval,
+            chat_repository=chat_repository,
+            embedding=embedding,
+            file_repository=file_repository,
+            recent_messages_limit=settings.chat_history_recent_messages,
+        )

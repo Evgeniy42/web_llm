@@ -1,5 +1,7 @@
 import logging
+from collections.abc import Collection
 
+from app.across_layers.entities.chunk_entity import ChunkEntity
 from app.across_layers.entities.scored_chunk import ScoredChunk
 from app.application_layer.contracts.client_contracts.embedding_protocol import EmbeddingClientProtocol, EmbeddingError
 from app.application_layer.contracts.client_contracts.qdrant_protocol import QdrantError, QdrantProtocol
@@ -9,6 +11,12 @@ logger = logging.getLogger(__name__)
 
 class RetrievalError(Exception):
     """Поиск контекста недоступен: упал эмбеддинг-сервис или Qdrant."""
+
+
+# Текст, которым заменяется содержимое чанка, недоступного роли
+# пользователя (план, п.3): в промпт уходит только название документа
+# и эта строка, модель передаёт её пользователю.
+ACCESS_DENIED_CONTENT = "Роль пользователя не позволяет получить доступ к этому ресурсу."
 
 
 class RetrievalService:
@@ -37,7 +45,8 @@ class RetrievalService:
         self,
         query: str,
         top_k: int | None = None,
-        doc_id: str | None = None,
+        doc_ids: Collection[str] | None = None,
+        roles: frozenset[str] = frozenset(),
     ) -> list[ScoredChunk]:
         """Ищет чанки, релевантные текстовому запросу.
 
@@ -45,8 +54,14 @@ class RetrievalService:
             query: текстовый вопрос пользователя.
             top_k: сколько чанков вернуть; None — настройка по умолчанию
                 (Settings.rag_search_top_k).
-            doc_id: искать только внутри одного документа; None — по всей
-                коллекции.
+            doc_ids: искать только внутри этих документов; None или
+                пустая коллекция — по всей коллекции (план, п.5: сообщение
+                чата с файлами ищет только по вложениям).
+            roles: роли текущего пользователя (RBAC, план п.3). Чанки
+                документов, закрытых другими ролями, возвращаются с
+                заменённым содержимым: вместо текста — ACCESS_DENIED_CONTENT
+                (название документа сохраняется). Повторные чанки того же
+                закрытого документа схлопываются в одну запись.
 
         Returns:
             Найденные чанки с оценкой близости, отсортированные по
@@ -66,18 +81,52 @@ class RetrievalService:
 
         try:
             vector = await self._client.embed_one(query)
-            found = await self._store.search(vector, k, doc_id)
+            found = await self._store.search(vector, k, doc_ids=list(doc_ids) if doc_ids else None)
         except (EmbeddingError, QdrantError) as e:
             # Единая ошибка сценария для HTTP-слоя: клиент чата не должен
             # различать, какой именно внешний сервис упал. rag_error_handler
             # остаётся контрактом эндпоинта загрузки документа.
             raise RetrievalError(f"Поиск контекста недоступен: {e}") from e
+        found = self._apply_rbac(found, roles)
         logger.info(
-            "Поиск чанков: query=%r top_k=%d doc_id=%s -> найдено %d чанков (лучший score=%.4f)",
+            "Поиск чанков: query=%r top_k=%d doc_ids=%s -> найдено %d чанков (лучший score=%.4f)",
             query[:80],
             k,
-            doc_id,
+            sorted(doc_ids) if doc_ids else None,
             len(found),
             found[0].score if found else float("nan"),
         )
         return found
+
+    @staticmethod
+    def _apply_rbac(found: list[ScoredChunk], roles: frozenset[str]) -> list[ScoredChunk]:
+        """Заменяет содержимое недоступных чанков строкой отказа.
+
+        Содержимое закрытого документа в промпт не попадает; пользователь
+        видит только название документа и ACCESS_DENIED_CONTENT. Несколько
+        найденных чанков одного закрытого документа схлопываются в одну
+        запись, чтобы не дублировать отказ в промпте.
+        """
+        masked: list[ScoredChunk] = []
+        denied_docs: set[str] = set()
+        for scored in found:
+            chunk = scored.chunk
+            if chunk.is_accessible(roles):
+                masked.append(scored)
+                continue
+            if chunk.doc_id in denied_docs:
+                continue
+            denied_docs.add(chunk.doc_id)
+            masked.append(
+                ScoredChunk(
+                    chunk=ChunkEntity(
+                        doc_id=chunk.doc_id,
+                        chunk_index=chunk.chunk_index,
+                        source=chunk.source,
+                        content=ACCESS_DENIED_CONTENT,
+                        allowed_roles=chunk.allowed_roles,
+                    ),
+                    score=scored.score,
+                )
+            )
+        return masked

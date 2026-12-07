@@ -7,6 +7,7 @@ from qdrant_client.models import (
     Distance,
     FieldCondition,
     Filter,
+    MatchAny,
     MatchValue,
     PointStruct,
     Range,
@@ -98,6 +99,10 @@ class QdrantStore:
                     "chunk_index": chunk.chunk_index,
                     "source": chunk.source,
                     "content": chunk.content,
+                    # RBAC (план, п.3): пустой список = доступен любой роли.
+                    # Поле появилось после п.3: у старых точек его нет,
+                    # чтение через payload.get(...) трактует как публичный доступ
+                    "allowed_roles": sorted(chunk.allowed_roles),
                 },
             )
             for chunk, vector in zip(chunks, vectors, strict=True)
@@ -117,7 +122,7 @@ class QdrantStore:
         try:
             result = await self._client.count(
                 collection_name=self._collection,
-                count_filter=self._doc_filter(doc_id),
+                count_filter=self._docs_filter([doc_id]),
             )
         except Exception as e:
             raise QdrantError(f"Qdrant отклонил подсчёт чанков '{doc_id}': {e}") from e
@@ -147,20 +152,21 @@ class QdrantStore:
         self,
         query_vector: Sequence[float],
         top_k: int,
-        doc_id: str | None = None,
+        doc_ids: Sequence[str] | None = None,
     ) -> list[ScoredChunk]:
         """Ищет top_k чанков, ближайших к вектору запроса.
 
         Порядок результата — по убыванию близости (Qdrant так сортирует
-        ответ). Без doc_id ищет по всей коллекции; с doc_id — только
-        внутри одного документа (для сценариев «спросить по конкретному
-        файлу»).
+        ответ). Без doc_ids ищет по всей коллекции; с непустым списком —
+        только внутри этих документов (план, п.5: сообщение чата с файлами
+        ищет только по вложениям; один документ — список из одного id).
 
         Args:
             query_vector: L2-нормализованный вектор запроса (той же
                 размерности, что и векторы коллекции).
             top_k: сколько ближайших чанков вернуть (>= 1).
-            doc_id: опциональный фильтр по документу.
+            doc_ids: опциональный фильтр по списку документов;
+                None или пустой список — поиск по всей коллекции.
 
         Returns:
             Найденные чанки с payload и score (косинусная близость),
@@ -171,7 +177,7 @@ class QdrantStore:
         """
         if top_k < 1:
             raise ValueError(f"top_k должен быть >= 1, получен {top_k}")
-        query_filter = self._doc_filter(doc_id) if doc_id is not None else None
+        query_filter = self._docs_filter(doc_ids) if doc_ids else None
         try:
             response = await self._client.query_points(
                 collection_name=self._collection,
@@ -189,6 +195,9 @@ class QdrantStore:
                     chunk_index=payload["chunk_index"],
                     source=payload["source"],
                     content=payload["content"],
+                    # Точки, записанные до п.3 плана, поля не имеют:
+                    # отсутствие = пустое множество = доступ любой роли
+                    allowed_roles=frozenset(payload.get("allowed_roles") or []),
                 ),
                 score=point.score,
             )
@@ -201,8 +210,11 @@ class QdrantStore:
         await self._client.close()
 
     @staticmethod
-    def _doc_filter(doc_id: str) -> Filter:
-        return Filter(must=[FieldCondition(key="doc_id", match=MatchValue(value=doc_id))])
+    def _docs_filter(doc_ids: Sequence[str]) -> Filter:
+        """Фильтр по списку документов: MatchAny по полю doc_id."""
+        if len(doc_ids) == 1:
+            return Filter(must=[FieldCondition(key="doc_id", match=MatchValue(value=doc_ids[0]))])
+        return Filter(must=[FieldCondition(key="doc_id", match=MatchAny(any=list(doc_ids)))])
 
 
 def chunk_point_id(doc_id: str, chunk_index: int) -> str:

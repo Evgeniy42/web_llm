@@ -21,10 +21,6 @@ build/
 .env
 .env.test
 
-# Docker
-Dockerfile
-docker-compose.yml
-.dockerignore
 
 # Database
 *.db
@@ -48,5 +44,13 @@ htmlcov/
 
 # emb_model
 rag/emb_models/Qwen3-Embedding-0.6B.i1-Q4_K_M.gguf
+# VLM model
 rag/image2text_models/Qwen2-VL-2B-Instruct-Q4_K_M.gguf
 rag/image2text_models/mmproj-Qwen2-VL-2B-Instruct-Q8_0.gguf
+
+# Local scratch
+.tmp/
+
+# Load-test artifacts
+tests/load/results/
+tests/load/questions.csv
