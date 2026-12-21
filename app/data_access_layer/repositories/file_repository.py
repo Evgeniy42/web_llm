@@ -20,6 +20,7 @@ class FileRepository(SQLAlchemyAsyncRepository[FileModel], FileRepositoryProtoco
         """Upsert по doc_id: повторная загрузка файла с тем же именем
         перезаписывает и байты, и метаданные (договорённость по п.5)."""
         model = await self.session.get(FileModel, file.doc_id)
+        roles = sorted(file.allowed_roles)
         if model is None:
             model = FileModel(
                 doc_id=file.doc_id,
@@ -27,6 +28,7 @@ class FileRepository(SQLAlchemyAsyncRepository[FileModel], FileRepositoryProtoco
                 content_type=file.content_type,
                 size_bytes=file.size_bytes,
                 content=file.content,
+                allowed_roles=roles,
             )
             self.session.add(model)
         else:
@@ -34,6 +36,7 @@ class FileRepository(SQLAlchemyAsyncRepository[FileModel], FileRepositoryProtoco
             model.content_type = file.content_type
             model.size_bytes = file.size_bytes
             model.content = file.content
+            model.allowed_roles = roles
         await self.session.flush()
         await self.session.refresh(model)
         return file_model_to_entity(model)

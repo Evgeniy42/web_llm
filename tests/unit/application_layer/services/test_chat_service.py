@@ -16,9 +16,10 @@ RetrievalService ищет чанки (скоуп — вложенные файл
 in-memory словарь.
 """
 
+import asyncio
 from datetime import UTC, datetime
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -28,6 +29,7 @@ from app.across_layers.entities.converted_document import ConvertedDocument
 from app.across_layers.entities.file_entity import FileEntity
 from app.across_layers.entities.scored_chunk import ScoredChunk
 from app.application_layer.contracts.client_contracts.docling_protocol import DoclingError
+from app.application_layer.contracts.client_contracts.embedding_protocol import EmbeddingError
 from app.application_layer.contracts.client_contracts.llm_protocol import LLMProtocol
 from app.application_layer.prompts.rag_prompt import (
     NO_CONTEXT_PLACEHOLDER,
@@ -43,6 +45,7 @@ from app.application_layer.services.chat_service import (
 )
 from app.application_layer.services.retrieval_service import RetrievalError, RetrievalService
 from tests.resources.mocks import LLM_RESPONSE, USER_MESSAGE
+from tests.unit.application_layer.services.test_markdown_chunker import FakeTokenizer
 
 TEST_USER_ID = 1
 
@@ -108,7 +111,11 @@ class FakeEmbeddingService:
     def __init__(self) -> None:
         self.converted: list[tuple[str, bytes]] = []
         self.indexed: list[dict[str, Any]] = []
+        self.deleted: list[str] = []
         self.fail_convert: Exception | None = None
+        self.fail_ingest_after: int | None = None
+        # Токенайзер для сборки промпта: 1 токен = 1 слово (как в фейке чанкера)
+        self.tokenizer = FakeTokenizer()
 
     async def convert_document(self, filename: str, content: bytes) -> ConvertedDocument:
         self.converted.append((filename, content))
@@ -125,6 +132,7 @@ class FakeEmbeddingService:
         filename: str,
         doc_id: str | None = None,
         allowed_roles: frozenset[str] = frozenset(),
+        chat_id: str | None = None,
     ) -> tuple[str, int]:
         self.indexed.append(
             {
@@ -132,9 +140,15 @@ class FakeEmbeddingService:
                 "filename": filename,
                 "doc_id": doc_id,
                 "allowed_roles": allowed_roles,
+                "chat_id": chat_id,
             }
         )
+        if self.fail_ingest_after is not None and len(self.indexed) > self.fail_ingest_after:
+            raise EmbeddingError("Qdrant недоступен")
         return doc_id or filename, 1
+
+    async def delete_document(self, doc_id: str) -> None:
+        self.deleted.append(doc_id)
 
 
 class FakeFileRepository:
@@ -302,21 +316,46 @@ class TestChatAttachments:
 
         await service.send_message(TEST_USER_ID, USER_MESSAGE, attachments=[self._attachment()])
 
-        # Файл сохранён целиком: байты, имя, MIME — для скачивания
+        # Файл сохранён целиком: байты, имя, MIME — для скачивания.
+        # doc_id уникален: "{chat_id}-{stem}-{uuid}" — вложение не перезапишет
+        # одноимённый документ базы знаний или другого чата (MR-2)
         assert len(files.saved) == 1
         saved = files.saved[0]
-        assert saved.doc_id == "notes"
+        assert saved.doc_id.startswith("1-notes-") and len(saved.doc_id) == len("1-notes-") + 8
         assert saved.filename == "notes.txt"
         assert saved.content_type == "text/plain"
         assert saved.content == b"file-content-bytes"
         # Проиндексирован до ответа
-        assert [c["doc_id"] for c in embedding.indexed] == ["notes"]
+        assert [c["doc_id"] for c in embedding.indexed] == [saved.doc_id]
+        assert embedding.indexed[0]["chat_id"] == "1"  # владелец чанков — чат
         assert embedding.indexed[0]["allowed_roles"] == frozenset()  # публичный файл
         # Поиск ограничен чанками вложения
-        mock_retrieval.search.assert_called_once_with(USER_MESSAGE, roles=frozenset(), doc_ids=["notes"])
+        mock_retrieval.search.assert_called_once_with(
+            USER_MESSAGE, roles=frozenset(), doc_ids=[saved.doc_id]
+        )
         # Содержимое файла в промпт целиком НЕ идёт — только чанки из retrieval
         system = mock_llm.generate_response.call_args.kwargs["system"]
         assert "Сырые данные файла notes.txt." not in system
+
+    async def test_same_filename_in_different_chats_gets_distinct_ids(self):
+        """Регрессия MR-2: одноимённые вложения из разных чатов не затирают
+        друг друга в индексе и хранилище файлов."""
+        service, _, _, repository, embedding, files = make_service([])
+
+        _, chat_a = await service.send_message(
+            TEST_USER_ID, USER_MESSAGE, attachments=[self._attachment()]
+        )
+        _, chat_b = await service.send_message(
+            TEST_USER_ID, USER_MESSAGE, attachments=[self._attachment()]
+        )
+
+        doc_ids = [c["doc_id"] for c in embedding.indexed]
+        assert len(doc_ids) == 2
+        assert doc_ids[0] != doc_ids[1]
+        assert doc_ids[0].startswith(f"{chat_a.chat_id}-notes-")
+        assert doc_ids[1].startswith(f"{chat_b.chat_id}-notes-")
+        # Оба файла доступны для скачивания по своим id
+        assert all(await asyncio.gather(*(service.get_file(d) for d in doc_ids)))
 
     async def test_multiple_attachments_all_processed(self):
         service, _, mock_retrieval, repository, embedding, files = make_service([])
@@ -324,23 +363,24 @@ class TestChatAttachments:
 
         _, chat = await service.send_message(TEST_USER_ID, USER_MESSAGE, attachments=attachments)
 
-        assert [f.doc_id for f in files.saved] == ["a", "b"]
-        assert [c["doc_id"] for c in embedding.indexed] == ["a", "b"]
+        assert [f.doc_id for f in files.saved] == [c["doc_id"] for c in embedding.indexed]
+        assert all(f.doc_id.startswith(f"{chat.chat_id}-") for f in files.saved)
+        assert len({f.doc_id for f in files.saved}) == 2  # id уникальны внутри чата
         assert len(embedding.converted) == 2  # каждый файл сконвертирован
         mock_retrieval.search.assert_called_once_with(
-            USER_MESSAGE, roles=frozenset(), doc_ids=["a", "b"]
+            USER_MESSAGE, roles=frozenset(), doc_ids=[f.doc_id for f in files.saved]
         )
         # В истории: file-сообщение на файл, затем текст
         messages = await repository.list_messages(chat.chat_id)
         assert [m.content for m in messages][:2] == [
-            {"type": "file", "file_id": "a", "filename": "a.txt"},
-            {"type": "file", "file_id": "b", "filename": "b.txt"},
+            {"type": "file", "file_id": files.saved[0].doc_id, "filename": "a.txt"},
+            {"type": "file", "file_id": files.saved[1].doc_id, "filename": "b.txt"},
         ]
         assert messages[2].content == {"type": "text", "text": USER_MESSAGE}
 
     async def test_bind_to_roles_attaches_jwt_roles_to_all_files(self):
         roles = frozenset({"vip_user", "admin"})
-        service, _, _, _, embedding, _ = make_service([])
+        service, _, _, _, embedding, files = make_service([])
 
         await service.send_message(
             TEST_USER_ID,
@@ -351,6 +391,24 @@ class TestChatAttachments:
         )
 
         assert all(c["allowed_roles"] == roles for c in embedding.indexed)
+        # Роли дублируются и в хранилище файлов — скачивание проверяет их же
+        assert all(f.allowed_roles == roles for f in files.saved)
+
+    async def test_bind_to_roles_filters_out_base_user_role(self):
+        """Ревью MR-2, п.1: базовая роль user есть в каждом JWT — при привязке
+        она отсекается, иначе документ оставался бы доступен кому угодно."""
+        service, _, _, _, embedding, files = make_service([])
+
+        await service.send_message(
+            TEST_USER_ID,
+            USER_MESSAGE,
+            roles=frozenset({"user", "lawyer"}),
+            attachments=[self._attachment()],
+            bind_to_roles=True,
+        )
+
+        assert embedding.indexed[0]["allowed_roles"] == frozenset({"lawyer"})
+        assert files.saved[0].allowed_roles == frozenset({"lawyer"})
 
     async def test_failed_conversion_aborts_without_saves_llm_and_indexing(self):
         service, mock_llm, mock_retrieval, repository, embedding, files = make_service([])
@@ -366,6 +424,40 @@ class TestChatAttachments:
         # В чат не записано ни сообщение файла, ни текста: запрос целиком отклонён
         assert repository._messages == {}
 
+    async def test_failed_indexing_rolls_back_chunks_of_previous_files(self):
+        """Ревью MR-2, п.3: сбой индексации N-го файла откатывает запрос,
+        а чанки уже проиндексированных файлов (и начатого) удаляются
+        компенсирующе — сиротский документ не остаётся в поиске."""
+        service, mock_llm, mock_retrieval, repository, embedding, files = make_service([])
+        embedding.fail_ingest_after = 1  # второй файл падает при индексации
+
+        with pytest.raises(EmbeddingError):
+            await service.send_message(
+                TEST_USER_ID,
+                USER_MESSAGE,
+                attachments=[self._attachment("a.txt"), self._attachment("b.txt")],
+            )
+
+        mock_llm.generate_response.assert_not_called()
+        mock_retrieval.search.assert_not_called()
+        assert repository._messages == {}
+        # Оба doc_id откатились: первый проиндексировался, второй начал индексироваться
+        assert len(embedding.indexed) == 2
+        assert embedding.deleted == [c["doc_id"] for c in embedding.indexed]
+
+    async def test_rollback_failure_does_not_mask_original_error(self):
+        """Ошибка самого компенсирующего удаления логируется, а исходный
+        сбой индексации пролетает наружу без изменений."""
+        service, _, _, _, embedding, _ = make_service([])
+        embedding.fail_ingest_after = 0
+        embedding.delete_document = AsyncMock(side_effect=RuntimeError("Qdrant недоступен"))
+
+        with pytest.raises(EmbeddingError, match="Qdrant недоступен"):
+            await service.send_message(
+                TEST_USER_ID, USER_MESSAGE, attachments=[self._attachment()]
+            )
+        embedding.delete_document.assert_awaited_once()
+
 
 class TestGetFile:
     async def test_get_file_returns_saved_bytes(self):
@@ -375,7 +467,7 @@ class TestGetFile:
             filename="report.pdf", content=b"%PDF-bytes", content_type="application/pdf"
         )])
 
-        file = await service.get_file("report")
+        file = await service.get_file(files.saved[0].doc_id)
 
         assert file is not None
         assert file.filename == "report.pdf"
@@ -397,34 +489,48 @@ class TestDialogHistory:
             created_at=datetime.now(UTC),
         )
 
-    def test_no_messages_gives_placeholder(self):
-        assert build_dialog_history([], recent_limit=2) == NO_HISTORY_PLACEHOLDER
+    @pytest.fixture
+    def tokenizer(self) -> FakeTokenizer:
+        return FakeTokenizer()
 
-    def test_recent_messages_passed_in_full(self):
+    @pytest.fixture(autouse=True)
+    def _clear_token_cache(self):
+        """Кеш длин сообщений живёт между тестами: ключи (chat_id, message_id)
+        у тестов совпадают, тексты разные — сбрасываем кеш для изоляции."""
+        from app.application_layer.prompts import rag_prompt
+
+        rag_prompt._MESSAGE_TOKEN_CACHE.clear()
+        yield
+
+    async def test_no_messages_gives_placeholder(self, tokenizer):
+        history = await build_dialog_history([], 2, tokenizer=tokenizer, budget_tokens=1000)
+        assert history == NO_HISTORY_PLACEHOLDER
+
+    async def test_recent_messages_passed_in_full(self, tokenizer):
         messages = [
             self._message(1, "user", "вопрос"),
             self._message(2, "assistant", "ответ"),
         ]
-        history = build_dialog_history(messages, recent_limit=2)
+        history = await build_dialog_history(messages, 2, tokenizer=tokenizer, budget_tokens=1000)
 
         assert "Пользователь: вопрос" in history
         assert "Ассистент: ответ" in history
 
-    def test_older_messages_compressed(self):
-        long_text = "а" * 500
+    async def test_older_messages_compressed(self, tokenizer):
+        long_text = " ".join(["слово"] * 500)  # 500 токенов у фейка: полный текст не влезет в превью
         messages = [
             self._message(i, "user", long_text if i < 2 else f"короткий {i}")
             for i in range(12)
         ]
-        history = build_dialog_history(messages, recent_limit=10)
+        history = await build_dialog_history(messages, 10, tokenizer=tokenizer, budget_tokens=1000)
 
         # 2 старых длинных сообщения ушли в сжатый блок с обрезкой,
         # 10 последних переданы полностью
         assert "сжатая история: 2 более ранних сообщений" in history
-        assert long_text not in history
+        assert "слово " * 499 not in history  # полный текст отсутствует
         assert "короткий 11" in history
 
-    def test_file_content_rendered_as_attachment(self):
+    async def test_file_content_rendered_as_attachment(self, tokenizer):
         message = MessageEntity(
             message_id=1,
             chat_id=1,
@@ -432,9 +538,51 @@ class TestDialogHistory:
             content={"type": "file", "file_id": "abc", "filename": "отчет.pdf"},
             created_at=datetime.now(UTC),
         )
-        history = build_dialog_history([message], recent_limit=10)
+        history = await build_dialog_history([message], 10, tokenizer=tokenizer, budget_tokens=1000)
 
         assert "[вложен файл: отчет.pdf]" in history
+
+    async def test_tight_budget_keeps_newest_and_drops_oldest(self, tokenizer):
+        """Бюджета хватает только на часть: свежие берутся первыми,
+        самые старые вытесняются."""
+        messages = [self._message(i, "user", f"сообщение {i}") for i in range(1, 13)]
+        # На всё нужно 24 токена; даём 6 — влезет только часть свежих
+        history = await build_dialog_history(messages, 10, tokenizer=tokenizer, budget_tokens=6)
+
+        assert "сообщение 12" in history  # самое новое — первым
+        lines = history.splitlines()
+        assert "Пользователь: сообщение 1" not in lines  # самое старое вытеснено
+
+    async def test_oversized_recent_message_taken_as_preview(self, tokenizer):
+        """Свежее сообщение, не влезающее целиком, ужимается в превью."""
+        big_text = " ".join(f"длинноеслово{i}" for i in range(100))  # 100 токенов, ~1300 символов
+        messages = [self._message(1, "user", "новый вопрос"), self._message(2, "user", big_text)]
+        # 5 токенов: превью (~18 токенов) тоже не влезает -> пропуск,
+        # поэтому даём столько, чтобы влезло превью, но не полный текст
+        history = await build_dialog_history(messages, 10, tokenizer=tokenizer, budget_tokens=30)
+
+        assert "длинноеслово99" not in history  # полный текст не попал
+        assert "…" in history  # сжатое превью присутствует
+        assert "новый вопрос" in history
+
+    async def test_old_messages_capped_by_count(self, tokenizer):
+        """max_old_messages — потолок количества сжатых старых сообщений,
+        даже когда бюджета на всех хватило бы."""
+        messages = [self._message(i, "user", f"короткое {i}") for i in range(1, 46)]
+        history = await build_dialog_history(
+            messages, 10, tokenizer=tokenizer, budget_tokens=10000, max_old_messages=30
+        )
+
+        # 35 старых есть, берём не более 30 самых новых из них (ids 6..35)
+        assert "сжатая история: 30 более ранних сообщений" in history
+        assert "короткое 35" in history  # самое новое из старых
+        assert "короткое 5" not in history  # за пределами потолка
+
+    async def test_zero_budget_still_shows_newest_preview(self, tokenizer):
+        messages = [self._message(1, "user", "первое"), self._message(2, "user", "второе")]
+        history = await build_dialog_history(messages, 10, tokenizer=tokenizer, budget_tokens=0)
+
+        assert "второе" in history  # диалог не исчезает полностью
 
 
 class TestRagPromptTemplate:

@@ -91,6 +91,22 @@ class ChatResponseDTO(BaseModel):
     )
 
 
+class ChatUploadLimitsDTO(BaseModel):
+    """Лимиты загрузки вложений чата (ревью MR-2, п.4).
+
+    Публичные значения из настроек: фронтенд показывает причину отказа ДО
+    отправки и не теряет черновик. Общий лимит запроса согласован с
+    client_max_body_size nginx фронтенда — запрос больше этой границы
+    получит 413 с понятным detail, а не обрыв соединения.
+    """
+
+    max_files_per_message: int = Field(description="Максимум файлов в одном сообщении")
+    max_file_size_bytes: int = Field(description="Максимальный размер одного файла, байт")
+    max_request_size_bytes: int = Field(
+        description="Максимум суммарного размера вложений запроса, байт"
+    )
+
+
 # --- История диалогов ---
 
 class ChatSummaryDTO(BaseModel):

@@ -23,6 +23,7 @@ from app.presentation_layer.dto.chat_dto import (
     ChatRequestDTO,
     ChatResponseDTO,
     ChatSummaryDTO,
+    ChatUploadLimitsDTO,
     MessageDTO,
 )
 
@@ -105,6 +106,7 @@ async def send_message(
             detail=f"Слишком много файлов: максимум {settings.chat_max_files_per_message}",
         )
     attachments: list[ChatAttachment] = []
+    total_size = 0
     for uploaded in files:
         content = await uploaded.read()
         if len(content) > settings.chat_max_file_size_bytes:
@@ -113,6 +115,19 @@ async def send_message(
                 detail=(
                     f"Файл '{uploaded.filename or 'без имени'}' слишком большой: "
                     f"максимум {settings.chat_max_file_size_bytes} байт"
+                ),
+            )
+        total_size += len(content)
+        if total_size > settings.chat_max_request_size_bytes:
+            # Ревью MR-2, п.4: общий лимит запроса согласован с nginx
+            # фронтенда — до этой границы отказ идёт с понятной причиной,
+            # а не обрывом соединения; суммы лимитов и текущая граница
+            # публикуются в GET /chat/limits
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail=(
+                    f"Суммарный размер вложений превышает лимит запроса: "
+                    f"максимум {settings.chat_max_request_size_bytes} байт"
                 ),
             )
         attachments.append(
@@ -149,6 +164,24 @@ async def send_message(
     return ChatResponseDTO(response=response_text, chat_id=chat.chat_id)
 
 
+@router.get("/limits", response_model=ChatUploadLimitsDTO, status_code=status.HTTP_200_OK)
+async def get_upload_limits(
+    settings: FromDishka[Settings],
+    user: CurrentUser,
+) -> ChatUploadLimitsDTO:
+    """Возвращает лимиты загрузки вложений чата (ревью MR-2, п.4).
+
+    Любому аутентифицированному пользователю (подписка не нужна): фронтенд
+    показывает причину отказа до отправки и не теряет черновик сообщения.
+    Общий лимит запроса согласован с client_max_body_size nginx фронтенда.
+    """
+    return ChatUploadLimitsDTO(
+        max_files_per_message=settings.chat_max_files_per_message,
+        max_file_size_bytes=settings.chat_max_file_size_bytes,
+        max_request_size_bytes=settings.chat_max_request_size_bytes,
+    )
+
+
 @router.get("/files/{file_id}", status_code=status.HTTP_200_OK)
 async def download_chat_file(
     file_id: str,
@@ -157,14 +190,16 @@ async def download_chat_file(
 ) -> Response:
     """Скачивает файл из истории чата (план, п.5): исходные байты по file_id.
 
-    file_id — это doc_id документа (имя файла без расширения), он же
-    хранится в jsonb file-сообщений истории чата. Имя файла отдаётся в
-    Content-Disposition по RFC 5987 (filename*), чтобы браузер сохранил
-    исходное (в т.ч. кириллическое) имя.
+    file_id — это doc_id документа, он же хранится в jsonb file-сообщений
+    истории чата. Имя файла отдаётся в Content-Disposition по RFC 5987
+    (filename*), чтобы браузер сохранил исходное (в т.ч. кириллическое) имя.
 
-    Доступ — тем же ролям, что и к чату (vip_user/admin): изоляции по
-    владельцу нет по договорённости (п.5): file_id не является секретом.
-    Без валидного токена — 401; файл не найден — 404.
+    Доступ — тем же ролям, что и к чату (vip_user/admin), плюс RBAC самого
+    документа (ревью MR-2, п.1): файл, привязанный к ролям (флаг
+    bind_to_roles при отправке), скачивает только пересечение ролей — тот
+    же предикат, что фильтрует чанки в поиске (FileEntity.is_accessible).
+    Без валидного токена — 401; нет подписки или чужие роли — 403; файл не
+    найден — 404.
     """
     _check_chat_access(user.roles)
     file = await service.get_file(file_id)
@@ -172,6 +207,11 @@ async def download_chat_file(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Файл не найден",
+        )
+    if not file.is_accessible(user.roles):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Нет доступа к файлу",
         )
     # filename="file" — ASCII-fallback (заголовки HTTP — latin-1, исходное
     # имя в т.ч. кириллическое сломало бы ответ); filename* (RFC 5987) —

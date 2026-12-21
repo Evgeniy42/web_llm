@@ -120,4 +120,7 @@ class AppProvider(Provider):
             embedding=embedding,
             file_repository=file_repository,
             recent_messages_limit=settings.chat_history_recent_messages,
+            prompt_token_budget=settings.llm_prompt_token_budget,
+            answer_reserve_tokens=settings.llm_answer_reserve_tokens,
+            max_old_messages=settings.chat_history_max_old_messages,
         )

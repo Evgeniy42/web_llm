@@ -1,15 +1,19 @@
 from dataclasses import dataclass, field
 
+from app.across_layers.roles import roles_grant_access
+
 
 @dataclass(frozen=True)
 class ChunkEntity:
     """Фрагмент документа, готовый к записи в векторное хранилище.
 
     Контракт метаданных чанка (payload в Qdrant). План, п.3: добавлено
-    поле allowed_roles — RBAC-доступ к документу. Пустое множество =
-    документ доступен любой роли. Точки, записанные до п.3, не имеют
-    поля в payload — хранилище читает его как пустое (публичный доступ),
-    поэтому миграция коллекции не требуется.
+    поле allowed_roles — RBAC-доступ к документу. План, п.5: добавлено
+    поле chat_id — чат-владелец вложения (None — база знаний).
+    Пустое множество ролей = документ доступен любой роли. Точки, записанные
+    до этих изменений, полей в payload не имеют — хранилище читает их как
+    пустые (публичный доступ, база знаний), поэтому миграция коллекции
+    не требуется.
     """
 
     doc_id: str
@@ -22,8 +26,16 @@ class ChunkEntity:
     content: str
     # Роли, которым доступен документ; пусто — доступен любой роли.
     allowed_roles: frozenset[str] = field(default_factory=frozenset)
+    # Чат-владелец чанка (план, п.5): у вложений чата — str(chat_id), у
+    # документов базы знаний — None. Произвольный doc_id вложения (chat_id-
+    # stem-uuid) коллизий не даёт, chat_id в payload — для фильтров, выборочной
+    # очистки индекса и проверки доступа при скачивании. Точки, записанные
+    # до этого изменения, поля не имеют — читаются как None (база знаний),
+    # миграция коллекции не требуется.
+    chat_id: str | None = None
 
     def is_accessible(self, roles: frozenset[str]) -> bool:
         """Проверяет RBAC-доступ: публичный документ открыт всем,
-        остальные — только пересечению ролей."""
-        return not self.allowed_roles or bool(self.allowed_roles & roles)
+        остальные — только пересечению ролей (единый предикат
+        roles_grant_access — см. также FileEntity.is_accessible)."""
+        return roles_grant_access(self.allowed_roles, roles)

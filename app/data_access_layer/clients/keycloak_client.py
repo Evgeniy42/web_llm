@@ -143,14 +143,21 @@ class KeycloakClient(KeycloakClientProtocol):
             KeycloakInvalidTokenError: refresh-токен отклонён Keycloak.
             KeycloakError: Keycloak вернул ошибку или недоступен.
         """
-        response = await self._client.post(
-            f"/realms/{self._realm}/protocol/openid-connect/logout",
-            data={
-                "client_id": self._client_id,
-                "client_secret": self._client_secret,
-                "refresh_token": refresh_token,
-            },
-        )
+        # Невалидный или уже отозванный refresh-токен Keycloak отклоняет с 400.
+        # Сетевые сбои (тайм-аут, обрыв соединения) оборачиваем в KeycloakError:
+        # роутер выхода ловит именно его и в любом случае очищает cookies —
+        # иначе запрос завершится 502 до удаления cookies (ревью MR-2, п.6).
+        try:
+            response = await self._client.post(
+                f"/realms/{self._realm}/protocol/openid-connect/logout",
+                data={
+                    "client_id": self._client_id,
+                    "client_secret": self._client_secret,
+                    "refresh_token": refresh_token,
+                },
+            )
+        except httpx.HTTPError as e:
+            raise KeycloakError(f"Keycloak недоступен при выходе: {e}") from e
         # Невалидный или уже отозванный refresh-токен Keycloak отклоняет с 400
         if response.status_code == 400:
             raise KeycloakInvalidTokenError("Keycloak отклонил refresh-токен")

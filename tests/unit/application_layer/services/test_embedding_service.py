@@ -205,6 +205,17 @@ class TestConvertAndIngestSplit:
 
         assert all(c.allowed_roles == frozenset({"vip_user"}) for c in store.upserted)
 
+    async def test_ingest_markdown_passes_chat_id_to_chunks(self, chunker):
+        """План, п.5 (MR-2): chat_id вложения попадает в чанки и дальше
+        в payload Qdrant; у документов базы знаний его нет."""
+        store = FakeStore(old_count=0)
+        service = EmbeddingService(chunker, FakeDoclingClient("unused"), FakeEmbeddingClient(), store)
+
+        await service.ingest_markdown(make_markdown(1), "report.pdf", chat_id="7")
+
+        assert all(c.chat_id == "7" for c in store.upserted)
+        assert store.upserted[0].doc_id == "report"  # дефолтный doc_id не изменился
+
     async def test_ingest_document_converts_once_and_composes_steps(self, chunker):
         """Контракт эндпоинта /rag/embed не изменился: композиция обоих шагов."""
         docling = FakeDoclingClient(markdown=make_markdown(2), detected_format="txt")
@@ -215,6 +226,16 @@ class TestConvertAndIngestSplit:
 
         assert (doc_id, chunks_count, fmt) == ("notes", 2, "txt")
         assert len(docling.requests) == 1  # docling вызван ровно один раз
+
+    async def test_delete_document_removes_all_chunks(self, chunker):
+        """Ревью MR-2, п.3: компенсирующий откат удаляет документ целиком
+        (с индекса 0), а не только «хвост» прежней версии."""
+        store = FakeStore(old_count=0)
+        service = EmbeddingService(chunker, FakeDoclingClient("unused"), FakeEmbeddingClient(), store)
+
+        await service.delete_document("report")
+
+        assert store.deleted == ("report", 0)
 
 
 class RaceyStore:

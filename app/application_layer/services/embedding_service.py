@@ -8,6 +8,7 @@ from app.across_layers.entities.converted_document import ConvertedDocument
 from app.application_layer.contracts.client_contracts.docling_protocol import DoclingClientProtocol, DoclingError
 from app.application_layer.contracts.client_contracts.embedding_protocol import EmbeddingClientProtocol
 from app.application_layer.contracts.client_contracts.qdrant_protocol import QdrantProtocol
+from app.application_layer.contracts.service_contracts.tokenizer_protocol import TokenizerProtocol
 from app.application_layer.services.markdown_chunker import MarkdownChunker
 
 logger = logging.getLogger(__name__)
@@ -56,6 +57,15 @@ class EmbeddingService:
         """Возвращает L2-нормализованный вектор текста."""
         return await self._client.embed_one(text)
 
+    @property
+    def tokenizer(self) -> TokenizerProtocol:
+        """Токенайзер модели (тот же клиент эмбеддингов).
+
+        Бюджет промпта чата (план: защита окна контекста LLM) считается
+        в том же токенном пространстве, что читает модель эмбеддингов.
+        """
+        return self._client
+
     async def convert_document(self, filename: str, content: bytes) -> ConvertedDocument:
         """Конвертирует файл в Markdown микросервисом docling-service.
 
@@ -79,6 +89,7 @@ class EmbeddingService:
         filename: str,
         doc_id: str | None = None,
         allowed_roles: frozenset[str] = frozenset(),
+        chat_id: str | None = None,
     ) -> tuple[str, int]:
         """Нарезает готовый Markdown на чанки и записывает документ в Qdrant.
 
@@ -92,9 +103,13 @@ class EmbeddingService:
             filename: исходное имя файла — становится источником (source)
                 чанков для цитирования в ответах.
             doc_id: идентификатор документа; если не задан, берётся имя
-                файла без расширения.
+                файла без расширения. Вложениям чата назначает ChatService
+                уникальный id (chat_id-stem-uuid) — коллизий имён между чатами
+                и базой знаний нет.
             allowed_roles: роли, которым доступен документ (RBAC, план п.3);
                 пустое множество — документ доступен любой роли.
+            chat_id: чат-владелец вложения (план, п.5); None — документ
+                базы знаний, попадает в payload чанков.
 
         Returns:
             Пара (doc_id, chunks_count): идентификатор документа и число
@@ -115,6 +130,7 @@ class EmbeddingService:
                     source=filename,
                     content=text,
                     allowed_roles=allowed_roles,
+                    chat_id=chat_id,
                 )
                 for index, text in enumerate(texts)
             ]
@@ -129,6 +145,18 @@ class EmbeddingService:
                     len(chunks),
                 )
             return doc_id, len(chunks)
+
+    async def delete_document(self, doc_id: str) -> None:
+        """Удаляет все чанки документа из векторного хранилища.
+
+        Компенсирующий откат при сбое запроса, группирующего несколько
+        индексаций (ревью MR-2, п.3): документ, чьи файл и сообщения
+        откатила транзакция PostgreSQL, не должен оставаться в индексе.
+        Под локом документа — параллельная загрузка того же doc_id не
+        должна потерять свои чанки между чужим count/upsert.
+        """
+        async with await self._doc_lock(doc_id):
+            await self._store.delete_chunks_from(doc_id, 0)
 
     async def ingest_document(
         self,

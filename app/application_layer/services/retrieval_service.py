@@ -125,6 +125,7 @@ class RetrievalService:
                         source=chunk.source,
                         content=ACCESS_DENIED_CONTENT,
                         allowed_roles=chunk.allowed_roles,
+                        chat_id=chunk.chat_id,
                     ),
                     score=scored.score,
                 )

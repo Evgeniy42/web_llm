@@ -54,3 +54,7 @@ rag/image2text_models/mmproj-Qwen2-VL-2B-Instruct-Q8_0.gguf
 # Load-test artifacts
 tests/load/results/
 tests/load/questions.csv
+
+# Test_docs
+test_docs
+tests/load/runner/rand_docs/docs

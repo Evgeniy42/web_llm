@@ -103,6 +103,8 @@ class QdrantStore:
                     # Поле появилось после п.3: у старых точек его нет,
                     # чтение через payload.get(...) трактует как публичный доступ
                     "allowed_roles": sorted(chunk.allowed_roles),
+                    # План, п.5: чат-владелец вложения; None/отсутствие — база знаний
+                    "chat_id": chunk.chat_id,
                 },
             )
             for chunk, vector in zip(chunks, vectors, strict=True)
@@ -198,6 +200,8 @@ class QdrantStore:
                     # Точки, записанные до п.3 плана, поля не имеют:
                     # отсутствие = пустое множество = доступ любой роли
                     allowed_roles=frozenset(payload.get("allowed_roles") or []),
+                    # Отсутствие поля = документ базы знаний (до п.5)
+                    chat_id=payload.get("chat_id"),
                 ),
                 score=point.score,
             )

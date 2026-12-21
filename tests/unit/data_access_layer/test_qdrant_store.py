@@ -181,3 +181,68 @@ class TestRbacPayload:
 
         point = store._client.calls[0]["points"][0]
         assert point.payload["allowed_roles"] == []
+
+
+class TestChatIdPayload:
+    """План, п.5 (MR-2): chat_id в payload точек и обратный маппинг."""
+
+    async def test_search_maps_chat_id(self, store_factory):
+        point = make_point("doc-a", 0, 0.95)
+        point.payload["chat_id"] = "42"
+        store, _ = store_factory(points=[point])
+
+        result = await store.search([0.1] * 1024, top_k=1)
+
+        assert result[0].chunk.chat_id == "42"
+
+    async def test_point_without_chat_id_is_knowledge_base(self, store_factory):
+        # Точки, записанные до п.5 плана, поля не имеют: база знаний
+        store, _ = store_factory(points=[make_point("doc-a", 0, 0.95)])
+
+        result = await store.search([0.1] * 1024, top_k=1)
+
+        assert result[0].chunk.chat_id is None
+
+    async def test_upsert_writes_chat_id_payload(self, store_factory):
+        from app.across_layers.entities.chunk_entity import ChunkEntity
+
+        store, fake = store_factory(points=[])
+
+        class FakeUpsertClient(FakeQdrantClient):
+            async def upsert(self, **kwargs):
+                self.calls.append(kwargs)
+
+        store._client = FakeUpsertClient()
+        await store.upsert_chunks(
+            [
+                ChunkEntity(
+                    doc_id="7-report-abc12345",
+                    chunk_index=0,
+                    source="report.pdf",
+                    content="текст",
+                    chat_id="7",
+                )
+            ],
+            [[0.5] * 4],
+        )
+
+        point = store._client.calls[0]["points"][0]
+        assert point.payload["chat_id"] == "7"
+
+    async def test_upsert_knowledge_base_writes_null_chat_id(self, store_factory):
+        from app.across_layers.entities.chunk_entity import ChunkEntity
+
+        store, fake = store_factory(points=[])
+
+        class FakeUpsertClient(FakeQdrantClient):
+            async def upsert(self, **kwargs):
+                self.calls.append(kwargs)
+
+        store._client = FakeUpsertClient()
+        await store.upsert_chunks(
+            [ChunkEntity(doc_id="kb-doc", chunk_index=0, source="kb.md", content="текст")],
+            [[0.5] * 4],
+        )
+
+        point = store._client.calls[0]["points"][0]
+        assert point.payload["chat_id"] is None

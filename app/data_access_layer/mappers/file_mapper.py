@@ -10,4 +10,5 @@ def file_model_to_entity(model: FileModel) -> FileEntity:
         size_bytes=model.size_bytes,
         content=model.content,
         created_at=model.created_at,
+        allowed_roles=frozenset(model.allowed_roles or ()),
     )
