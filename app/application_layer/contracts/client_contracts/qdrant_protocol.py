@@ -27,6 +27,10 @@ class QdrantProtocol(Protocol):
     Этап 5: search — векторный поиск ближайших чанков к запросу
     (top-k, опционально с фильтром по doc_id). Возвращает чанки
     с payload и score — сырьё для насыщения промпта (этап 7).
+
+    План, п.5: фильтр расширен с одного doc_id на список doc_ids —
+    сообщение чата может нести несколько файлов, поиск идёт только
+    по их чанкам.
     """
 
     async def ensure_collection(self) -> None: ...
@@ -41,7 +45,7 @@ class QdrantProtocol(Protocol):
         self,
         query_vector: Sequence[float],
         top_k: int,
-        doc_id: str | None = None,
+        doc_ids: Sequence[str] | None = None,
     ) -> list[ScoredChunk]: ...
 
     async def close(self) -> None: ...

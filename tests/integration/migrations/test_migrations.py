@@ -67,3 +67,40 @@ class TestMigrations:
             assert "idx_user_keycloak_id" in indexes
             assert "idx_user_username" not in indexes
         engine.dispose()
+
+    def test_chats_and_messages_tables_exist(self, test_settings):
+        """Миграция V4: таблицы истории диалогов (план, п.1)."""
+        engine = _sync_engine(test_settings)
+        with engine.connect() as conn:
+            tables = [row[0] for row in conn.execute(text(
+                "SELECT table_name FROM information_schema.tables WHERE table_schema='public'"
+            ))]
+            assert "chats" in tables
+            assert "messages" in tables
+        engine.dispose()
+
+    def test_chats_table_columns(self, test_settings):
+        engine = _sync_engine(test_settings)
+        with engine.connect() as conn:
+            columns = {row[0]: row for row in conn.execute(text(
+                "SELECT column_name, data_type, is_nullable "
+                "FROM information_schema.columns "
+                "WHERE table_name='chats' ORDER BY ordinal_position"
+            ))}
+            assert list(columns) == ["chat_id", "user_id", "title", "updated_at"]
+            assert columns["title"][0] == "title"
+            assert columns["user_id"][2] == "NO"  # NOT NULL
+        engine.dispose()
+
+    def test_messages_table_columns(self, test_settings):
+        engine = _sync_engine(test_settings)
+        with engine.connect() as conn:
+            columns = {row[0]: row for row in conn.execute(text(
+                "SELECT column_name, data_type, is_nullable "
+                "FROM information_schema.columns "
+                "WHERE table_name='messages' ORDER BY ordinal_position"
+            ))}
+            assert list(columns) == ["message_id", "chat_id", "role", "content", "created_at"]
+            assert columns["content"][1] == "jsonb"
+            assert columns["role"][2] == "NO"  # NOT NULL
+        engine.dispose()

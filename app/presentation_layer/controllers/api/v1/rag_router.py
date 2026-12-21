@@ -27,11 +27,14 @@ async def ingest_document(
     """Загружает документ в векторное хранилище (только для администратора).
 
     Эндпоинт этапа 3 RAG: файл -> конвертация в Markdown (микросервис
-    docling-service) -> эмбеддинг (llama-server, Qwen3-Embedding) -> точка
+    docling-service) -> эмбеддинг (llama-server, Qwen3-Embedding) -> точки
     в коллекции Qdrant. Проверка роли идёт ПЕРЕД любой обработкой файла:
     пользователь без роли admin получает 403, файл никуда не отправляется
     и в базу не записывается. Ошибки обработки (конвертация, эмбеддинги,
     Qdrant) превращает хэндлер в ответ с success=False.
+
+    RBAC (план, п.3): повторяющееся поле формы allowed_roles задаёт роли,
+    которым доступен документ; не передано/пусто — доступен любой роли.
     """
     if ROLE_ADMIN not in user.roles:
         raise HTTPException(
@@ -44,6 +47,7 @@ async def ingest_document(
         filename=form.file.filename or "document",
         content=content,
         doc_id=form.doc_id,
+        allowed_roles=frozenset(form.allowed_roles or ()),
     )
     return IngestResponseDTO(
         success=True,

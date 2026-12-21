@@ -62,9 +62,22 @@ warn_unused_configs = true
 ignore_missing_imports = true
 
 # Стабы numpy (подтягивается через qdrant-client) используют синтаксис Python 3.12+;
-# проверять типы чужих библиотек не нужно — только наш код
+# проверять типы чужих библиотек не нужно — только наш код.
+# Пакеты указаны и без wildcard: шаблон вида numpy.* не покрывает сам
+# пакет (import qdrant_client -> numpy), а __init__.pyi numpy 2.5+
+# не парсится mypy при python_version = 3.11
 [[tool.mypy.overrides]]
-module = ["numpy.*", "qdrant_client.*", "grpc.*"]
+module = [
+    "numpy",
+    "numpy.*",
+    "qdrant_client",
+    "qdrant_client.*",
+    "grpc",
+    "grpc.*",
+    # openai._extras.numpy_proxy импортирует numpy (синтаксис 3.12+ в стабах)
+    "openai._extras",
+    "openai._extras.*",
+]
 follow_imports = "skip"
 ignore_missing_imports = true
 

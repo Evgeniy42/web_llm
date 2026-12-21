@@ -143,7 +143,7 @@ class TestHardSplit:
         assert all(tokenizer.count(c) <= 50 for c in chunks)
 
     async def test_window_split_keeps_partially_covered_tail(self, tokenizer):
-        """Регрессия: хвост длиннее overlap, но короче step не должен теряться.
+        """Регрессия: хвст длиннее overlap, но короче step не должен теряться.
 
         Сценарий ревью: 900 токенов при лимите 800 (здесь 70 при лимите 50).
         Старое условие сброса окна (len <= step) выкидывало последние

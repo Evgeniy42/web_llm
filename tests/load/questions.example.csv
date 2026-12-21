@@ -1,0 +1,4 @@
+id,question,expected_doc_ids
+1,Сколько составляют суточные при однодневной командировке?,polozhenie_o_komandirovkah__v1
+2,Кто отвечает за пожарную безопасность офиса и где искать первичные средства пожаротушения?,instrukciya_po_okhrane_truda__v2;instrukciya_po_okhrane_truda__v3
+3,Какая ежемесячная арендная плата и какой обеспечительный платёж по договору аренды?,dogovor_arendy_ofisa__v1;dogovor_arendy_ofisa__v2
